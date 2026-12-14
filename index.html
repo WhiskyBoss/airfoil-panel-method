@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>翼型面元法求解器 Airfoil Panel Method</title>
+<style>
+:root{--bg:#0b1220;--card:#131e33;--card2:#0f1930;--ink:#e8eefb;--mut:#9db1d4;--acc:#38bdf8;--acc2:#f59e0b;--line:#26365a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:linear-gradient(160deg,#0b1220,#0e1a30 60%,#0b1220);color:var(--ink)}
+header{padding:22px 16px 6px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(22px,5vw,34px);letter-spacing:.02em}
+h1 span{color:var(--acc);font-size:.55em;display:block;margin-top:4px;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);line-height:1.65;max-width:760px}
+main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:320px 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 12px;font-size:16px;color:var(--acc)}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
+label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+button{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:8px 14px;cursor:pointer;font-size:14px}
+button:hover,button.on{border-color:var(--acc);color:var(--acc)}
+canvas{width:100%;height:auto;display:block;background:#0a1428;border-radius:12px;border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px}
+.stat small{color:var(--mut);display:block;font-size:12px}
+.stat strong{font-size:20px;font-variant-numeric:tabular-nums}
+.note{color:var(--mut);line-height:1.7;font-size:14px}
+.note code{color:var(--acc2)}
+footer{max-width:1080px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:13px;line-height:1.7}
+.legend{font-size:13px;color:var(--mut);margin-top:8px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 10px}
+</style>
+</head>
+<body>
+<header>
+<h1>翼型面元法求解器<span>Airfoil Panel Method · Hess–Smith</span></h1>
+<p class="sub">以 Hess–Smith 源／渦面元法求解任意 NACA 四位數翼型周圍的不可壓縮位勢流（拉普拉斯方程）：每個面元配置未知源強度，另加一個全翼型共用的常數渦強度，並以庫塔條件（Kutta condition）封閉方程組，即時輸出表面壓力係數 C<sub>p</sub> 分布與升力。</p>
+</header>
+<main>
+<section class="card">
+<h2>翼型與流場參數</h2>
+<div class="presets" id="presets">
+<button data-naca="0012">NACA 0012</button>
+<button data-naca="2412" class="on">NACA 2412</button>
+<button data-naca="4412">NACA 4412</button>
+<button data-naca="0018">NACA 0018</button>
+<button data-naca="6409">NACA 6409</button>
+</div>
+<label>最大彎度 m（% 弦長）<b id="mVal"></b></label>
+<input type="range" id="m" min="0" max="9" step="0.5" value="2">
+<label>最大彎度位置 p（×10% 弦長）<b id="pVal"></b></label>
+<input type="range" id="p" min="2" max="6" step="0.5" value="4">
+<label>厚度 t（% 弦長）<b id="tVal"></b></label>
+<input type="range" id="t" min="6" max="24" step="1" value="12">
+<label>攻角 α（度）<b id="aVal"></b></label>
+<input type="range" id="alpha" min="-10" max="15" step="0.5" value="4">
+<label>每側面元數（總面元 = 2 倍）<b id="nVal"></b></label>
+<input type="range" id="panels" min="20" max="100" step="10" value="60">
+<p class="note">節點以餘弦間距分布，加密前緣與後緣；後緣採封閉式厚度公式，避免後緣奇異性使影響矩陣病態。</p>
+</section>
+<section class="card">
+<h2>翼型幾何與表面速度</h2>
+<canvas id="geo" width="720" height="300"></canvas>
+<div class="legend"><span class="dot" style="background:#38bdf8"></span>上表面<span class="dot" style="background:#f59e0b"></span>下表面<span class="dot" style="background:#e8eefb"></span>來流方向（示意）</div>
+<div class="stats">
+<div class="stat"><small>升力係數 C<sub>l</sub>（壓力積分）</small><strong id="cl">–</strong></div>
+<div class="stat"><small>C<sub>l</sub>（環量 Kutta–Joukowski）</small><strong id="clCirc">–</strong></div>
+<div class="stat"><small>薄翼理論 C<sub>l</sub>（近似）</small><strong id="clThin">–</strong></div>
+<div class="stat"><small>阻力係數 C<sub>d</sub>（位勢流 ≈ 0）</small><strong id="cd">–</strong></div>
+<div class="stat"><small>力矩係數 C<sub>m,c/4</sub></small><strong id="cm">–</strong></div>
+<div class="stat"><small>零升力攻角 α<sub>0</sub>（薄翼近似）</small><strong id="a0">–</strong></div>
+<div class="stat"><small>最小 C<sub>p</sub>（吸力峰）</small><strong id="cpmin">–</strong></div>
+<div class="stat"><small>渦強度 γ</small><strong id="gamma">–</strong></div>
+</div>
+</section>
+<section class="card wide">
+<h2>表面壓力係數 C<sub>p</sub> 分布（縱軸反轉，航空慣例）</h2>
+<canvas id="cp" width="1020" height="380"></canvas>
+<p class="note">求解流程：組裝 (N+1)×(N+1) 影響矩陣——前 N 條方程要求各控制點法向速度為零（不可穿透），最後一條為庫塔條件「後緣上、下表面切向速度大小相等、方向相反」；以部分樞軸高斯消去法求解源強度 λ<sub>j</sub> 與渦強度 γ，再由切向速度得 C<sub>p</sub> = 1 − (V<sub>t</sub>/V<sub>∞</sub>)²。注意攻角過大時真實流場會失速（stall），位勢流模型不會——本頁結果為教學模型／近似，僅適用於附著流小攻角。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途，內容為教學模型與近似計算（不可壓縮、無黏性位勢流，忽略邊界層、失速與三維效應），不構成任何工程設計或飛行安全依據。實際翼型氣動力數據請查閱風洞實驗或經認證的資料來源。</p>
+</footer>
+<script>
+(function(){
+'use strict';
+/* ---------- NACA 4-digit geometry ---------- */
+function parseNACA(code){
+  var s=String(code).padStart(4,'0');
+  return {m:+s[0]/100, p:+s[1]/10, t:+s.slice(2)/100};
+}
+function halfThickness(x,t){
+  return 5*t*(0.2969*Math.sqrt(Math.max(x,0))-0.1260*x-0.3516*x*x+0.2843*x*x*x-0.1036*x*x*x*x);
+}
+function camber(x,m,p){
+  if(m===0||p===0) return {yc:0,dyc:0};
+  if(x<p) return {yc:m/(p*p)*(2*p*x-x*x), dyc:2*m/(p*p)*(p-x)};
+  var q=1-p;
+  return {yc:m/(q*q)*((1-2*p)+2*p*x-x*x), dyc:2*m/(q*q)*(p-x)};
+}
+function surfacePoint(x,m,p,t,upper){
+  var yt=halfThickness(x,t), c=camber(x,m,p), th=Math.atan(c.dyc), s=upper?1:-1;
+  return {x:x-s*yt*Math.sin(th), y:c.yc+s*yt*Math.cos(th)};
+}
+/* Nodes: upper TE -> LE -> lower TE (counter-clockwise, interior on the left).
+   Cosine spacing clusters panels at LE and TE. Closed TE (last node = first point). */
+function buildNodes(m,p,t,perSide){
+  var up=[],lo=[],i,x;
+  for(i=0;i<=perSide;i++){ x=0.5*(1-Math.cos(Math.PI*i/perSide));
+    up.push(surfacePoint(x,m,p,t,true)); lo.push(surfacePoint(x,m,p,t,false)); }
+  var nodes=up.slice().reverse().concat(lo.slice(1));
+  return nodes;
+}
+function buildPanels(nodes){
+  var panels=[],i;
+  for(i=0;i<nodes.length-1;i++){
+    var a=nodes[i],b=nodes[i+1],dx=b.x-a.x,dy=b.y-a.y,S=Math.hypot(dx,dy),phi=Math.atan2(dy,dx);
+    panels.push({x1:a.x,y1:a.y,x2:b.x,y2:b.y,S:S,phi:phi,
+      cx:(a.x+b.x)/2,cy:(a.y+b.y)/2,
+      tx:Math.cos(phi),ty:Math.sin(phi),      /* tangent along traversal */
+      nx:Math.sin(phi),ny:-Math.cos(phi)});   /* outward normal (CCW body) */
+  }
+  return panels;
+}
+/* Velocity at control point i from a unit-strength panel j.
+   Local frame: X along panel, Y to the left of traversal; exterior is Y<0.
+   Source:  u=(1/4pi)ln[(X^2+Y^2)/((X-S)^2+Y^2)], v=(1/2pi)*beta
+   Vortex:  u=-(1/2pi)*beta,                        v=(1/4pi)ln[...]
+   beta = atan2(Y,X-S)-atan2(Y,X)  (angle subtended by the panel)        */
+function panelVelocity(panels,i,j,kind){
+  var pj=panels[j],lu,lv;
+  if(i===j){ /* exterior limit Y->0- : source blows outward, vortex slips tangentially */
+    if(kind==='s'){lu=0;lv=-0.5;}else{lu=0.5;lv=0;}
+  }else{
+    var pi=panels[i],dx=pi.cx-pj.x1,dy=pi.cy-pj.y1;
+    var c=pj.tx,s=pj.ty; /* cos(phi), sin(phi) precomputed */
+    var X=c*dx+s*dy, Y=-s*dx+c*dy, S=pj.S;
+    var logt=Math.log((X*X+Y*Y)/((X-S)*(X-S)+Y*Y));
+    var beta=Math.atan2(Y,X-S)-Math.atan2(Y,X);
+    if(kind==='s'){lu=logt/(4*Math.PI);lv=beta/(2*Math.PI);}
+    else{lu=-beta/(2*Math.PI);lv=logt/(4*Math.PI);}
+  }
+  return {u:pj.tx*lu-pj.ty*lv, v:pj.ty*lu+pj.tx*lv};
+}
+function gaussSolve(A,b){
+  var n=b.length,i,j,k;
+  for(k=0;k<n;k++){
+    var piv=k;
+    for(i=k+1;i<n;i++) if(Math.abs(A[i][k])>Math.abs(A[piv][k])) piv=i;
+    if(piv!==k){var tr=A[k];A[k]=A[piv];A[piv]=tr;var tb=b[k];b[k]=b[piv];b[piv]=tb;}
+    for(i=k+1;i<n;i++){
+      var f=A[i][k]/A[k][k];
+      if(f===0) continue;
+      for(j=k;j<n;j++) A[i][j]-=f*A[k][j];
+      b[i]-=f*b[k];
+    }
+  }
+  var x=new Array(n).fill(0);
+  for(i=n-1;i>=0;i--){
+    var sum=b[i];
+    for(j=i+1;j<n;j++) sum-=A[i][j]*x[j];
+    x[i]=sum/A[i][i];
+  }
+  return x;
+}
+/* Thin-airfoil theory (numeric Fourier integrals of camber slope) */
+function thinAirfoil(m,p,alphaDeg){
+  var N=4000,i,th,x,dyc;
+  var intA0=0,intA1=0,intA2=0;
+  for(i=0;i<=N;i++){
+    th=Math.PI*i/N; x=0.5*(1-Math.cos(th)); dyc=camber(x,m,p).dyc;
+    var w=(i===0||i===N)?0.5:1;
+    intA0+=w*dyc*(Math.cos(th)-1);
+    intA1+=w*dyc*Math.cos(th);
+    intA2+=w*dyc*Math.cos(2*th);
+  }
+  var dth=Math.PI/N;
+  var alpha0=-(1/Math.PI)*intA0*dth;               /* zero-lift angle, rad */
+  var A1=(2/Math.PI)*intA1*dth, A2=(2/Math.PI)*intA2*dth;
+  var alpha=alphaDeg*Math.PI/180;
+  return {alpha0Deg:alpha0*180/Math.PI, cl:2*Math.PI*(alpha-alpha0),
+          cm:-(Math.PI/4)*(A1-A2), slopePerDeg:2*Math.PI*Math.PI/180};
+}
+function solveAirfoil(opts){
+  var m=opts.m,p=opts.p,t=opts.t,alphaDeg=opts.alpha;
+  var perSide=opts.panels||60;
+  var nodes=buildNodes(m,p,t,perSide), panels=buildPanels(nodes), N=panels.length;
+  var a=alphaDeg*Math.PI/180, Vx=Math.cos(a), Vy=Math.sin(a);
+  var n=N+1,i,j;
+  var A=[],b=new Array(n).fill(0);
+  for(i=0;i<n;i++) A.push(new Array(n).fill(0));
+  for(i=0;i<N;i++){
+    var pi=panels[i];
+    for(j=0;j<N;j++){
+      var vs=panelVelocity(panels,i,j,'s');
+      A[i][j]=vs.u*pi.nx+vs.v*pi.ny;
+      var vv=panelVelocity(panels,i,j,'v');
+      A[i][N]+=vv.u*pi.nx+vv.v*pi.ny;
+    }
+    b[i]=-(Vx*pi.nx+Vy*pi.ny);
+  }
+  /* Kutta condition: Vt(upper TE panel) + Vt(lower TE panel) = 0 */
+  [0,N-1].forEach(function(idx){
+    var pk=panels[idx];
+    for(j=0;j<N;j++){
+      var vs=panelVelocity(panels,idx,j,'s');
+      A[N][j]+=vs.u*pk.tx+vs.v*pk.ty;
+      var vv=panelVelocity(panels,idx,j,'v');
+      A[N][N]+=vv.u*pk.tx+vv.v*pk.ty;
+    }
+    b[N]-=(Vx*pk.tx+Vy*pk.ty);
+  });
+  var sol=gaussSolve(A,b), lambda=sol.slice(0,N), gamma=sol[N];
+  var cp=[],vt=[],vn=[],perimeter=0;
+  for(i=0;i<N;i++){
+    var q=panels[i],u=Vx,v=Vy; perimeter+=q.S;
+    for(j=0;j<N;j++){
+      var s1=panelVelocity(panels,i,j,'s'); u+=lambda[j]*s1.u; v+=lambda[j]*s1.v;
+      var v1=panelVelocity(panels,i,j,'v'); u+=gamma*v1.u; v+=gamma*v1.v;
+    }
+    var tComp=u*q.tx+v*q.ty, nComp=u*q.nx+v*q.ny;
+    vt.push(tComp); vn.push(nComp); cp.push(1-tComp*tComp-nComp*nComp);
+  }
+  var Cx=0,Cy=0,Mz=0;
+  for(i=0;i<N;i++){
+    var fx=-cp[i]*panels[i].nx*panels[i].S, fy=-cp[i]*panels[i].ny*panels[i].S;
+    Cx+=fx; Cy+=fy;
+    Mz+=(panels[i].cx-0.25)*fy-panels[i].cy*fx;
+  }
+  var thin=thinAirfoil(m,p,alphaDeg);
+  return {
+    m:m,p:p,t:t,alpha:alphaDeg,nodes:nodes,panels:panels,lambda:lambda,gamma:gamma,
+    cp:cp,vt:vt,vn:vn,perimeter:perimeter,
+    cl:Cy*Math.cos(a)-Cx*Math.sin(a),
+    cd:Cy*Math.sin(a)+Cx*Math.cos(a),
+    cm:-Mz, /* conventional sign: nose-up positive */
+    clCirc:-2*gamma*perimeter, /* Kutta-Joukowski, chord=1, V=1 */
+    cpMin:Math.min.apply(null,cp),
+    cpTEUpper:cp[0],cpTELower:cp[N-1],
+    thin:thin
+  };
+}
+/* ---------- UI ---------- */
+var state={result:null};
+function $(id){return document.getElementById(id);}
+function fmt(v,d){return (v>=0?'':'')+v.toFixed(d===undefined?3:d);}
+function drawGeo(r){
+  var cv=$('geo'); if(!cv||!cv.getContext) return;
+  var ctx=cv.getContext('2d'); if(!ctx) return;
+  var W=cv.width,H=cv.height; ctx.clearRect(0,0,W,H);
+  var x0=70,x1=W-50,yMid=H/2,scale=(x1-x0)/1.15;
+  function X(x){return x0+(x+0.05)*scale;} function Y(y){return yMid-y*scale;}
+  ctx.strokeStyle='#26365a';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(x0,Y(0));ctx.lineTo(x1,Y(0));ctx.stroke();
+  /* freestream arrows (示意) */
+  var a=r.alpha*Math.PI/180;
+  ctx.strokeStyle='#5b7bb4';ctx.fillStyle='#5b7bb4';
+  for(var k=0;k<5;k++){
+    var sx=30,sy=40+k*(H-80)/4,len=54;
+    var ex=sx+len*Math.cos(a),ey=sy-len*Math.sin(a);
+    ctx.beginPath();ctx.moveTo(sx,sy);ctx.lineTo(ex,ey);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(ex,ey);
+    ctx.lineTo(ex-8*Math.cos(a-0.42),ey+8*Math.sin(a-0.42));
+    ctx.lineTo(ex-8*Math.cos(a+0.42),ey+8*Math.sin(a+0.42));
+    ctx.closePath();ctx.fill();
+  }
+  /* airfoil filled, upper/lower strokes; rotate view by -alpha? keep chord horizontal */
+  var half=r.panels.length/2,i;
+  ctx.beginPath();
+  r.nodes.forEach(function(nd,i2){ if(i2===0)ctx.moveTo(X(nd.x),Y(nd.y)); else ctx.lineTo(X(nd.x),Y(nd.y)); });
+  ctx.closePath();ctx.fillStyle='rgba(56,189,248,0.16)';ctx.fill();
+  function strokeRange(from,to,color){
+    ctx.beginPath();
+    for(var i2=from;i2<=to;i2++){var nd=r.nodes[i2]; if(i2===from)ctx.moveTo(X(nd.x),Y(nd.y));else ctx.lineTo(X(nd.x),Y(nd.y));}
+    ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();
+  }
+  strokeRange(0,half,'#38bdf8');            /* upper TE->LE */
+  strokeRange(half,r.nodes.length-1,'#f59e0b'); /* lower LE->TE */
+  ctx.fillStyle='#9db1d4';ctx.font='13px system-ui';
+  ctx.fillText('前緣 LE',X(0)-16,Y(0)+64);
+  ctx.fillText('後緣 TE（庫塔條件）',X(1)-118,Y(0)+64);
+  ctx.fillText('α = '+r.alpha.toFixed(1)+'°',30,24);
+}
+function drawCp(r){
+  var cv=$('cp'); if(!cv||!cv.getContext) return;
+  var ctx=cv.getContext('2d'); if(!ctx) return;
+  var W=cv.width,H=cv.height; ctx.clearRect(0,0,W,H);
+  var lo=Math.min(-1,Math.floor(r.cpMin-0.3)), hi=1.4;
+  var x0=64,x1=W-24,y0=26,y1=H-44;
+  function X(x){return x0+x*(x1-x0);}
+  function Y(cp){return y0+(hi-cp)/(hi-lo)*(y1-y0);} /* inverted: suction up */
+  ctx.strokeStyle='#26365a';ctx.fillStyle='#9db1d4';ctx.font='12px system-ui';ctx.lineWidth=1;
+  for(var cpv=Math.ceil(lo);cpv<=1;cpv++){
+    ctx.beginPath();ctx.moveTo(x0,Y(cpv));ctx.lineTo(x1,Y(cpv));
+    ctx.strokeStyle=cpv===0?'#47619b':'#1c2a49';ctx.stroke();
+    ctx.fillText(String(cpv),x0-22,Y(cpv)+4);
+  }
+  for(var gx=0;gx<=10;gx++){var xv=gx/10;
+    ctx.beginPath();ctx.moveTo(X(xv),y0);ctx.lineTo(X(xv),y1);ctx.strokeStyle='#16233f';ctx.stroke();
+    ctx.fillText(xv.toFixed(1),X(xv)-8,y1+18);}
+  ctx.fillText('C_p',14,y0+4);ctx.fillText('x/c',x1-24,y1+34);
+  var half=r.panels.length/2;
+  function plot(from,to,color){
+    ctx.beginPath();
+    for(var i=from;i<to;i++){
+      var px=X(r.panels[i].cx),py=Y(r.cp[i]);
+      if(i===from)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+    }
+    ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();
+  }
+  plot(0,half,'#38bdf8');plot(half,r.panels.length,'#f59e0b');
+  ctx.fillStyle='#38bdf8';ctx.fillText('上表面',x0+10,y0+16);
+  ctx.fillStyle='#f59e0b';ctx.fillText('下表面',x0+64,y0+16);
+}
+function update(){
+  var m=+$('m').value/100,p=+$('p').value/10,t=+$('t').value/100;
+  var alpha=+$('alpha').value,panels=+$('panels').value;
+  $('mVal').textContent=(m*100).toFixed(1)+'%';
+  $('pVal').textContent=(p*100).toFixed(0)+'%';
+  $('tVal').textContent=(t*100).toFixed(0)+'%';
+  $('aVal').textContent=alpha.toFixed(1)+'°';
+  $('nVal').textContent=panels+'（共 '+(2*panels)+' 面元）';
+  var r=solveAirfoil({m:m,p:p,t:t,alpha:alpha,panels:panels});
+  state.result=r;
+  $('cl').textContent=fmt(r.cl);
+  $('clCirc').textContent=fmt(r.clCirc);
+  $('clThin').textContent=fmt(r.thin.cl);
+  $('cd').textContent=fmt(r.cd,4);
+  $('cm').textContent=fmt(r.cm);
+  $('a0').textContent=fmt(r.thin.alpha0Deg,2)+'°';
+  $('cpmin').textContent=fmt(r.cpMin,2);
+  $('gamma').textContent=fmt(r.gamma,4);
+  drawGeo(r);drawCp(r);
+}
+['m','p','t','alpha','panels'].forEach(function(id){
+  var el=$(id); if(el) el.addEventListener('input',function(){
+    document.querySelectorAll('#presets button').forEach(function(b){b.classList.remove('on');});
+    update();
+  });
+});
+document.querySelectorAll('#presets button').forEach(function(btn){
+  btn.addEventListener('click',function(){
+    var v=parseNACA(btn.getAttribute('data-naca'));
+    $('m').value=v.m*100;$('p').value=v.p*10;$('t').value=v.t*100;
+    document.querySelectorAll('#presets button').forEach(function(b){b.classList.remove('on');});
+    btn.classList.add('on');update();
+  });
+});
+update();
+window.__app={parseNACA:parseNACA,halfThickness:halfThickness,camber:camber,
+  surfacePoint:surfacePoint,buildNodes:buildNodes,buildPanels:buildPanels,
+  panelVelocity:panelVelocity,gaussSolve:gaussSolve,thinAirfoil:thinAirfoil,
+  solveAirfoil:solveAirfoil,state:state};
+})();
+</script>
+</body>
+</html>
